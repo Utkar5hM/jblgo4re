@@ -155,10 +155,14 @@ EDIT8_ADDR = 0x56622
 EDIT8_OLD  = bytes.fromhex("3031")   # adds r1,#0x30  (stock last digit -> '0')
 EDIT8_NEW  = bytes.fromhex("3431")   # adds r1,#0x34  => last digit -> '4'
 
-# ---------------- Windows cache-bust: bump bcdDevice (kept, 0x0002) ---------
+# ---------------- Windows cache-bust: bump bcdDevice to 0x0003 --------------
+# winvol changes the config descriptor (Feature Unit bmaControls), so it must
+# NOT reuse win8's cached descriptor set (0x0002) on Windows -- bump to 0x0003
+# so Windows treats it as a new device and re-reads the (now control-less)
+# Feature Unit instead of serving the cached one with the dead volume control.
 BCDDEV_ADDR = 0x5dab8
-BCDDEV_OLD  = bytes.fromhex("0100")   # bcdDevice 0x0001
-BCDDEV_NEW  = bytes.fromhex("0200")   # bcdDevice 0x0002
+BCDDEV_OLD  = bytes.fromhex("0100")   # bcdDevice 0x0001 (stock)
+BCDDEV_NEW  = bytes.fromhex("0300")   # bcdDevice 0x0003
 
 # ---------------- HID descriptor edits (verbatim from win8) -----------------
 REPORT_DESC = bytes.fromhex(
@@ -211,8 +215,13 @@ VOLCAVE_OLD  = bytes.fromhex(
     "08f13c04002872d0e5a138460cf0eef800286dd0e5a138460cf0e8f8002868d0"
     "e6a138460cf0e2f800287dd0e7a138460cf0dcf8002878")
 assert len(VOLCAVE_OLD) == 55, len(VOLCAVE_OLD)
+# NOTE: push 4 registers (16B, 8-byte aligned) not 3 (12B) so SP stays
+# AAPCS 8-byte aligned at every `bl` -- restores the exact alignment 0x4f510
+# and 0x5a298 are normally called with. r3 is scratch (clobbered below for the
+# flag loads; not an argument to 0x4f510, which takes r0-r2), pushed only to
+# realign; its saved value is irrelevant.
 VOLCAVE_ASM = """
-push {r4,r5,lr}
+push {r3,r4,r5,lr}
 mov r4,r1
 movw r5,#0x598
 movt r5,#0x2000
@@ -232,7 +241,7 @@ bl #0x5a298
 adds r0,r5,#2
 movs r1,#1
 bl #0x5a298
-pop {r4,r5,pc}
+pop {r3,r4,r5,pc}
 """
 REPTBL = bytes.fromhex("010200")        # VolInc / VolDec / release
 REPTBL_ADDR = VOLCAVE_ADDR + 52         # must equal the movw #0xd79c literal above
