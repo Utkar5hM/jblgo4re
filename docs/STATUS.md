@@ -1,6 +1,11 @@
 # Status board
 
-_Lead-owned. Updated 2026-11-02._
+_Lead-owned. Updated 2026-11-03._
+
+## Headline result (2026-11-03)
+- **USB-C audio mode works on Linux AND Windows** with the normal DSP/EQ chain and physical buttons. The physical Vol± move the HOST system volume over native USB HID (CDC→HID). Flashed build line: `usb-parity-hid` → `…-win8` (EP0 SETUPEND fix). `[live]`
+- **Windows enumeration CLOSED:** it failed only on the AMD xHCI **rear root port** (host-side FS signal-integrity/CRC, not firmware); it enumerates fine on a **front-panel / hub-fed port**. Use that on Windows. See findings/usb-enumeration.md. `[live]`
+- **Open polish (in progress):** on Windows the UAC feature-unit volume is advertised-but-no-op, so Windows offloads volume to it and the slider is dead (Linux software-scales so it works). Fix "Plan B" = drop the UAC volume advert + make buttons HID-only in USB mode (host owns volume, no false-max beep). Built offline as `usb-parity-hid-winvol` (0.6.5.4); not yet flashed. See findings/usb-mode.md. `[static]`
 
 ## Where we are
 - Stock service mode lives in **stage0**: `0x901` → `0x806` → USB setup `[stage0] 0x4fdc4` (IPC ch `0x10`, 48 kHz/16-bit, `0xc0`-byte blocks), then `[stage0] 0x4f278` = `0x4f510(0, 1, 0x20)`. The EQ config sender `[stage0] 0x43184` (ch **`0x0a`** via `0x4f588`, handle `0x20000518`) is **not** called on this path. `[static]`
