@@ -1,13 +1,26 @@
 # Status board
 
-_Lead-owned. Updated 2026-11-03._
+_Lead-owned. Updated 2026-11-15._
 
-## Headline result (2026-11-03)
-- **USB-C audio mode works on Linux AND Windows** with the normal DSP/EQ chain and physical buttons. The physical Vol± move the HOST system volume over native USB HID (CDC→HID). Flashed build line: `usb-parity-hid` → `…-win8` (EP0 SETUPEND fix). `[live]`
-- **Windows enumeration CLOSED:** it failed only on the AMD xHCI **rear root port** (host-side FS signal-integrity/CRC, not firmware); it enumerates fine on a **front-panel / hub-fed port**. Use that on Windows. See findings/usb-enumeration.md. `[live]`
-- **Open polish (in progress):** on Windows the UAC feature-unit volume is advertised-but-no-op, so Windows offloads volume to it and the slider is dead (Linux software-scales so it works). Fix "Plan B" = drop the UAC volume advert + make buttons HID-only in USB mode (host owns volume, no false-max beep). Built offline as `usb-parity-hid-winvol` (0.6.5.4); not yet flashed. See findings/usb-mode.md. `[static]`
+## Current state (2026-11-15)
+- **Works live:** normal-boot USB-C audio through the DSP/EQ chain on Linux and Windows; Vol± move the host volume over USB HID (`usb-parity-hid` → `…-win8` → `…-winvol` line). `[live]`
+- **Broken live in `usb-parity-full` (0.6.5.6):** Play/Pause to the host and the BT triple-press BT⇄USB switch both do nothing. `[live, user report]`
+  - BT triple-press: root-caused. The hook sat on main event `0x1c`, which the BT button never produces (click → main `0x03`), and rapid presses fold into a stage0 triple-click gesture with no key-table entry. `[static]` findings/buttons.md round 7.
+  - Play/Pause: no static defect found; `0xe00` reaches the hook. Needs one live HID capture. `[static]`
+- **Candidate built, not flashed: `usb-parity-full-v2` (0.6.5.7).** stage0 only, main back to stock. BT triple click → stock `0x808`/`0x806` USB stop/start; Play via the sender Vol± uses. `patches/usb-parity-full-v2/`. `[static]`
+- **Windows "needs a hub" is REOPENED.** Stock service mode enumerated on the user's Windows PC without a hub, so the 2026-11-03 "host-side, not firmware-fixable" verdict does not hold. Verified difference: stock runs `[stage0] 0x51424` before USB bring-up, which makes main turn BT scanning off; our path skips it. Whether that is the cause is `[hyp]`. findings/usb-enumeration.md (bottom).
 
-## Where we are
+## Next actions (need the user, present)
+1. **Zero-flash Windows test:** current firmware, Play+BT chord into service mode, plug into the failing Windows port. Enumerates ⇒ cause is normal-boot state (build a `0x51424`-equivalent into bring-up, with the undo on stop). Fails ⇒ bisect our stage0 edits (descriptors, bcdDevice, FADDRFIX, SEHOOK).
+2. **Play capture (Linux, read-only):** current firmware on a Linux host, watch the HID input node while clicking Play; shows whether report `04` is sent at all.
+3. Flash `usb-parity-full-v2` (user's decision) and test: BT triple click toggles USB audio; `0x806` after `0x808` restarts cleanly; Play click.
+
+## Open leads
+- Does `0x806` after `0x808` restart USB without a reboot? Stock never does it. `[hyp]`
+- No unplug teardown and no host-vs-charger discrimination: USB (and, if added, BT-quieting) starts on any cable.
+- `[stage0] 0x4a6f8` (AT reply sender) still targets EP `0x83` via `0x5a298`; EP `0x83` is now the HID endpoint. Its callers are AT handlers; check none is reachable from BLE. `[hyp]`
+
+## Where we are (background, 2026-11-02/03)
 - Stock service mode lives in **stage0**: `0x901` → `0x806` → USB setup `[stage0] 0x4fdc4` (IPC ch `0x10`, 48 kHz/16-bit, `0xc0`-byte blocks), then `[stage0] 0x4f278` = `0x4f510(0, 1, 0x20)`. The EQ config sender `[stage0] 0x43184` (ch **`0x0a`** via `0x4f588`, handle `0x20000518`) is **not** called on this path. `[static]`
 - **Ch `0x11` cmd 2 is a DSP level/volume command, not a route switch.** Its only sender is `[stage0] 0x4f510(_, sub, val)`. sub 1 = set level: USB start sends 32, `0x59dd8` restores a saved level on `0x906`, the CDC `AT+HMDevVOL=` sends 0..16, and the ramp `0x578b0` steps toward `0x20000258[0]`. sub 2/3 = step up/down, from events `0xf05`/`0xf06` in `0x4f7c8`. `[static]` What sub 1 = 32 means on the DSP scale (above the AT range of 16) is unknown. `[hyp]`
 - So stage0 already has a volume-control primitive. Restoring Vol± in USB mode may only need key events → `0xf05`/`0xf06` (or `0x4f510(…,2|3,0)`). `[hyp]`

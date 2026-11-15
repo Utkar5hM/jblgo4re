@@ -2,7 +2,9 @@
 
 _Migrated verbatim from RE_NOTES.md on 2026-11-02; tighten bullets when touched. Addresses are 0.6.4.0 unless marked 0600._
 
-- Partition 1 has an event-name table at `0xc2130`. IDs include `0x17` = `VOL_UP`, `0x18` = `VOL_DOWN`, `0x22` = `PLAY`, `0x23` = `PAUSE`, `0x88` = `ENTER_DEMO_MODE`, and `0x2` = `POWEROFF`.
+- Main event-name table is `{id, name*}` at `[main] 0xc1700` (not `0xc2130`): `0x01` POWERON, `0x02` POWEROFF, `0x03` ENTER_PAIRING, `0x04` DISCONNECT_ALL, `0x1c` CONNECT_BACK; `0x7c`/`0x7d`/`0xbb`/`0xc1` unnamed. — [static]
+
+- Partition 1 has event-name strings near `0xc2130`. IDs include `0x17` = `VOL_UP`, `0x18` = `VOL_DOWN`, `0x22` = `PLAY`, `0x23` = `PAUSE`, `0x88` = `ENTER_DEMO_MODE`, and `0x2` = `POWEROFF`.
 
 - Main event routing around `0x929fe` forwards the volume and demo-mode events into `0x8e864`. The event name suggests that service USB playback may be tied to a demo mode, but that relationship is not yet proven.
 
@@ -72,3 +74,18 @@ _Migrated verbatim from RE_NOTES.md on 2026-11-02; tighten bullets when touched.
 - **Round-5's `0x8fa60()==2 && 0x8fb40()` gate is TELEPHONY (HFP call active), not a service-mode/audio-source gate.** `*(0x20021b20)+0xf6` is written by the call state machine `0x90850`/`0x907dc` (ring/answer/hangup `0x8fd10`/`0x8fe68`/`0x8ed28` via HFP helpers `0x56538`/`0x56678`); `+0xf4` by `0x90894` from HFP call-status (0/1/6). `+0xf6==2 && +0xf4>=3` = "call active". — [static, Opus 5.5]
 - **On a normal boot with no call, both bytes = 0 → `0x8e128`/`0x8deb4` take the volume-work branch → Vol± works.** A USB media stream never enters the call machine. So this gate does NOT explain dead service-mode Vol±. — [static]
 - **byte0 (`*0x200000a8`, service mode) is stage0-LOCAL — never sent to main.** So main's route/gate/volume state is independent of service mode; service-mode Vol± death is better explained by main never entering normal operation (stage0 sends a different ch4 init at byte0==2). This is exactly what Plan A' sidesteps. — [static]
+
+## Round 7 (2026-11-15): why 0.6.5.6's Play/Pause and BT triple-press did nothing
+- usb-parity-full (0.6.5.6): Play/Pause HID and BT triple-press both no-op on the device. — [live, user report]
+- Key table `[stage0] 0x5d080`: 19 × 20-byte entries `{u32 mask, u32 hi | type<<24, …, u16 event @+0x10}`. Lookup/post is `0x50a24(mask, hi, type)`: match → filter `0x4d674(ev)` → callback `0x4d6fc` → `bl 0x51ff8(ev,0,0)` at `0x50a9c`. — [static]
+- Gesture types (`0x457a8`, class-7 handler `0x459cc`, timings `0x5d208`): 1 = release of a <2 s press (immediate); 4 = held 300 ms; 3 = single click, confirmed 300 ms after release; 2 = double click, confirmed 300 ms after 2nd release; `0x11` = triple click, immediate on 3rd release; 5/7/9/`0xb` = 2/5/7.5/10 s holds; 6/8/10/12 = their releases. Multi-click detection is generic (any mask). — [static]
+- Buttons: mask `0x08` = Play (click `0xe00`, double `0xe02`, triple `0xe03`); mask `0x02` = BT (click `0xe04`, 5 s hold `0xe05`); `0x20`/`0x40` = Vol+/− (types 4/1/2); `0x01` = power; `0x10` click → `0xe08`. Play+BT = the live-proven service-mode chord, and only mask `0x08` has double/triple entries, so the Play/BT assignment is fixed. — [static]+[live]
+- BT click path: `0xe04` → router `0x4f8a8` → `0x4f754` = ch `0x12` cmd 3 → `[main] 0xb25a4` → main event `0x03` (ENTER_PAIRING). `0xe05` → `0x4f730` = ch `0x12` cmd 6 → main `0xbb`. — [static]
+- `[main] 0xb25a4` (ch `0x12`, tbb on cmd): 1/2 → `0x867fc(1/0)`; 3 → post `0x03`; 4 → post `0x1c`; 5 → `0xc1` then `0x04`; 6 → `0xbb`; 7 → `0xc7`. No stage0 sender uses cmd 4, so **main event `0x1c` is never produced by the BT button**; 0.6.5.6's hook at `[main] 0x8ce2a` (case `0x1c`) could not fire. — [static]
+- Three rapid BT presses do not yield three `0xe04`s either: they fold into one type-`0x11` event for mask `0x02`, which has no table entry and is dropped. — [static]
+- Even if reached, posting main `0x7c` would have been a no-op (`[main] 0x92298` returns when state `+0xd8`==2, already set by stage0's ch `0x10` cmd 2), and `0x7d` only flips main's route; stage0 keeps streaming. The stock stop is stage0 `0x808` → `0x4fe54` (ch `0x10` cmd 3 → main `0x7d` → `0x92374`, cmd 8, free PCM buffer, `0x5a060` USB deinit when refcount `[0x20000598+4]` hits 0). — [static]
+- Play click: `0xe00` reaches `0x4f84e` ~300 ms after release in a normal boot with no BT link. Dispatcher `0x51eec` calls every handler whose class list has `ev>>8` and ignores return values (class `0xe`: `0x4c9f4`, `0x4f7c8`, `0x57a30`); pre-filter `0x599e0` and filter `0x4d674` treat `0xe00` and `0xf05` identically. 0.6.5.6's PLAYCAVE disassembles as designed. **No static cause for the dead Play/Pause.** — [static]
+- Stock 0xe00 handler after the hook: `0x4fae0()`==2 (call) → `0x4fb88`; BT link count `0x4fa90()`<1 → nothing; else `0x4fa04`/`0x4fa38` (media channel `*0x20000524` cmd 2/1). — [static]
+- HID send completion: `0x5a218` (TX-done) gives the semaphore `[0x20000598+0x30]` and clears busy `+2`; `0x5a5a4` returns −3 while the EP's TXPKTRDY is still set. — [static]
+- Fix built as `usb-parity-full-v2` (0.6.5.7, stage0 only): BT triple click via a re-purposed key-table entry + hook on the key post; Play via stock `0x5a298`. `patches/usb-parity-full-v2/`. — [static], live test pending
+- Open: live hidraw/evtest capture of a Play click on the current firmware would say whether report `04` is emitted at all. — [hyp]
