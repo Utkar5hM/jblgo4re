@@ -17,6 +17,7 @@ _Lead-owned. Updated 2026-11-15._
 3. Flash `usb-parity-full-v2` (user's decision) and test: BT triple click toggles USB audio; restart after stop; Play click; Vol± in BT mode after a toggle.
 
 ## Open leads
+- **Chord does not power off on 0.6.5.6 (user, 2026-11-16).** Key path is stock; open: was the cable in (USB stack open while main is asked to power down), and does the power key still switch off. Details: findings/usb-mode.md bottom.
 - No host-vs-charger discrimination: USB starts on any cable. If `--btquiet` proves out, add it (e.g. stop USB when the host has not configured the device within a few seconds of plug).
 - Plain v2 has no unplug teardown (refcount grows per replug; the triple click forces it to 1). The `--btquiet` variant stops USB on unplug.
 - Closed: `[stage0] 0x4a6f8` (AT reply sender on EP `0x83`) is unreachable. Its callers are the dead AT parser `0x4d71c` and the key-diag report `0x40af4`, gated by `0x200004e8`, which only the parser writes; v2 also removes the only producer of `0xa03` (the chord that started the parser task).
