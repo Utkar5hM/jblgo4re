@@ -4,21 +4,22 @@ _Lead-owned. Updated 2026-11-15._
 
 ## Current state (2026-11-15)
 - **Works live:** normal-boot USB-C audio through the DSP/EQ chain on Linux and Windows; Vol± move the host volume over USB HID (`usb-parity-hid` → `…-win8` → `…-winvol` line). `[live]`
-- **Broken live in `usb-parity-full` (0.6.5.6):** Play/Pause to the host and the BT triple-press BT⇄USB switch both do nothing. `[live, user report]`
+- **Broken live in `usb-parity-full` (0.6.5.6):** Play/Pause to the host and the BT triple-press BT⇄USB switch both do nothing. `[live, user report]` (That 0.6.5.6 is the build on the device is assumed, not read back.)
   - BT triple-press: root-caused. The hook sat on main event `0x1c`, which the BT button never produces (click → main `0x03`), and rapid presses fold into a stage0 triple-click gesture with no key-table entry. `[static]` findings/buttons.md round 7.
-  - Play/Pause: no static defect found; `0xe00` reaches the hook. Needs one live HID capture. `[static]`
-- **Candidate built, not flashed: `usb-parity-full-v2` (0.6.5.7).** stage0 only, main back to stock. BT triple click → stock `0x808`/`0x806` USB stop/start; Play via the sender Vol± uses. `patches/usb-parity-full-v2/`. `[static]`
-- **Windows "needs a hub" is REOPENED.** Stock service mode enumerated on the user's Windows PC without a hub, so the 2026-11-03 "host-side, not firmware-fixable" verdict does not hold. Verified difference: stock runs `[stage0] 0x51424` before USB bring-up, which makes main turn BT scanning off; our path skips it. Whether that is the cause is `[hyp]`. findings/usb-enumeration.md (bottom).
+  - Play/Pause: the stage0 delivery path is identical to the live-proven Vol± path up to the router (gesture machine, filter, per-state pre-filters, dispatcher all re-read), so the fault is in 0.6.5.6's private sender or host-side. One concrete mechanism found (busy byte left set by the stock sender makes the private sender drop reports); not confirmed as the live cause. `[static]`/`[hyp]` buttons.md round 8.
+- **Candidate built, not flashed: `usb-parity-full-v2` (0.6.5.7).** stage0 only, main back to stock. BT triple click → stock `0x808`/`0x806` USB stop/start; Play via the sender Vol± uses. Passes the emulated functional test (`emu_test.py`); stop → start shown symmetric in stock code. `patches/usb-parity-full-v2/`. `[static]`
+- **Windows "needs a hub" is REOPENED.** Stock service mode enumerated on the user's Windows PC without a hub (same port not yet confirmed). All mode-2 differences are now enumerated: charging and clocks are the same; the difference is that stock service mode has BLE advertising, BT scanning and the BT link off. Whether that matters is `[hyp]` and physically weak (intermittent radio vs 8/8 failures). findings/usb-enumeration.md (bottom).
+- **Experimental variant built, not flashed: `usb-parity-full-v2 --btquiet` (0.6.5.8).** v2 + stock's own BT-quiet/undo calls around USB start/stop + USB stop on unplug. Makes the speaker BT-invisible (incl. BLE OTA) while any cable is in, wall chargers included. Only worth flashing if next action 1 says "enumerates". `[static]`
 
 ## Next actions (need the user, present)
-1. **Zero-flash Windows test:** current firmware, Play+BT chord into service mode, plug into the failing Windows port. Enumerates ⇒ cause is normal-boot state (build a `0x51424`-equivalent into bring-up, with the undo on stop). Fails ⇒ bisect our stage0 edits (descriptors, bcdDevice, FADDRFIX, SEHOOK).
+1. **Zero-flash Windows test:** current firmware, Play+BT chord into service mode, plug into the failing Windows port (and confirm it is the port where stock worked). Enumerates ⇒ cause is normal-boot state ⇒ flash the `--btquiet` variant to test it. Fails ⇒ one of our stage0 USB edits or the port; bisect descriptors, bcdDevice, FADDRFIX, SEHOOK.
 2. **Play capture (Linux, read-only):** current firmware on a Linux host, watch the HID input node while clicking Play; shows whether report `04` is sent at all.
-3. Flash `usb-parity-full-v2` (user's decision) and test: BT triple click toggles USB audio; `0x806` after `0x808` restarts cleanly; Play click.
+3. Flash `usb-parity-full-v2` (user's decision) and test: BT triple click toggles USB audio; restart after stop; Play click; Vol± in BT mode after a toggle.
 
 ## Open leads
-- Does `0x806` after `0x808` restart USB without a reboot? Stock never does it. `[hyp]`
-- No unplug teardown and no host-vs-charger discrimination: USB (and, if added, BT-quieting) starts on any cable.
-- `[stage0] 0x4a6f8` (AT reply sender) still targets EP `0x83` via `0x5a298`; EP `0x83` is now the HID endpoint. Its callers are AT handlers; check none is reachable from BLE. `[hyp]`
+- No host-vs-charger discrimination: USB starts on any cable. If `--btquiet` proves out, add it (e.g. stop USB when the host has not configured the device within a few seconds of plug).
+- Plain v2 has no unplug teardown (refcount grows per replug; the triple click forces it to 1). The `--btquiet` variant stops USB on unplug.
+- Closed: `[stage0] 0x4a6f8` (AT reply sender on EP `0x83`) is unreachable. Its callers are the dead AT parser `0x4d71c` and the key-diag report `0x40af4`, gated by `0x200004e8`, which only the parser writes; v2 also removes the only producer of `0xa03` (the chord that started the parser task).
 
 ## Where we are (background, 2026-11-02/03)
 - Stock service mode lives in **stage0**: `0x901` → `0x806` → USB setup `[stage0] 0x4fdc4` (IPC ch `0x10`, 48 kHz/16-bit, `0xc0`-byte blocks), then `[stage0] 0x4f278` = `0x4f510(0, 1, 0x20)`. The EQ config sender `[stage0] 0x43184` (ch **`0x0a`** via `0x4f588`, handle `0x20000518`) is **not** called on this path. `[static]`

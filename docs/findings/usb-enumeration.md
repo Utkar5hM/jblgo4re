@@ -58,3 +58,15 @@ When win3 wedged the buttons, **BLE/OTA stayed alive** and we re-flashed plan-a-
 - Other mode-2-only differences: boot `0x57128` skips `0x55c54` (3 s timer), `0x52ff4` and the ch `0x0a` cmd 4 config send; on plug (`0xc02`) mode 2 additionally clears charger-IC REG05 bit 3 (`0x5334a`/`0x53280`/`0x52e90`; I²C `0x6b` or `0x1a`, variant byte `0x20000128+2`). — [static]
 - Whether radio activity (or anything else above) causes the first-packet CRC error on the AMD root port. — [hyp]
 - Zero-flash discriminator: on the CURRENT patched firmware, enter service mode (Play+BT chord) and plug into the failing Windows port. Enumerates ⇒ the cause is normal-boot state (radio/`0x51424`), descriptors and EP0 edits are cleared. Fails ⇒ one of our stage0 edits (HID descriptors, bcdDevice, FADDRFIX, SEHOOK) is the cause; bisect those. — [decision]
+
+## Mode-2 vs normal-boot differences, enumerated (2026-11-15)
+- All 25 `[stage0] 0x59a14()` call sites classified. None touches the USB controller, a clock/PLL register or a sleep setting. — [static]
+- Charging is configured the same in both boots: charger init `[stage0] 0x50ecc` (on `0xc02`) writes the same register set; the power-path helper `0x47188` (I²C `0x34` reg 2 bit 2) is enabled only in state 0 (off, charging); the only mode-2 charger write is the REG05 bit 3 clear. **Charge current / power path is ruled out as the difference.** — [static]
+- Stage0 side: in mode 2 the link/event handler `[stage0] 0x4e4d0` returns at entry, boot `0x57128` skips `0x55c54`, `0x52ff4` and the ch `0x0a` cmd 4 sub 3 message, and `0x41642` skips the delayed `0x1606`. — [static]
+- Main side, state bit `0x80` (set by `0xc2` only when bit 1 is set, cleared by `0xc3`): `[main] 0x8c274` stops BLE advertising; `0x8c64c` turns inquiry/page scan off; `0x8d098` (event 2) runs the full BT link teardown; `0x8be64` (event 3, ENTER_PAIRING) returns early; `0x8cac8`/`0x8dff0` use a separate volume cell. Flag `0x20020004` is read only by `0x8c64c`. No sleep, clock or radio-power code depends on either. — [static]
+- So the only RF/electrical difference found is: **stock service mode has BLE advertising and BT scanning off and no BT link; our normal-boot USB has all three active.** — [static]
+- Stock has the matching undo: `[stage0] 0x4f248` = ch `0x10` cmd `0x0b` then `0x4f704` (ch `0x12` cmd 1); it runs after `0x4fe54` at mode-2 power-off. — [static]
+- Caveat on the 2026-11-03 verdict: xHCI reports CRC error, bad PID, bit-stuff error and no response at all with one completion code (USB Transaction Error), so "the device sourced data and the CRC failed" is not established by the trace; "no valid response to the first SETUP/IN at address 0" fits it equally. — [hyp]
+- Radio activity is intermittent (advertising and scan windows are a few % duty), while the failure was 8 of 8 attempts; that makes the radio a weak candidate on physical grounds. — [hyp]
+- Built for the experiment, not flashed: `usb-parity-full-v2 --btquiet` (0.6.5.8) calls stock `0x51424` before `0x4fdc4`, stock `0x4f248` after `0x4fe54`, and posts `0x808` on cable unplug. `patches/usb-parity-full-v2/README.md`. — [static]
+
