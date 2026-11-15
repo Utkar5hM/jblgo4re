@@ -12,7 +12,7 @@ _Lead-owned. Updated 2026-11-15._
 - **Experimental variant built, not flashed: `usb-parity-full-v2 --btquiet` (0.6.5.8).** v2 + stock's own BT-quiet/undo calls around USB start/stop + USB stop on unplug. Makes the speaker BT-invisible (incl. BLE OTA) while any cable is in, wall chargers included. Only worth flashing if next action 1 says "enumerates". `[static]`
 
 ## Next actions (need the user, present)
-1. **Zero-flash Windows test: done 2026-11-16, FAILED in service mode too.** Normal-boot state (radio) cleared; `--btquiet` is dead. No patched code is on the failing first transaction (findings/usb-enumeration.md bottom). Next: user confirms socket + cable are the ones stock worked with; if yes, the control is stock 0.6.4.0 service mode on that socket (a flash, user's call), then bisect.
+1. **Windows root port: bisect by flashing.** Service-mode test failed on the patched build (2026-11-16) and the user confirmed it is the socket where stock worked, so one of our edits is the cause; none is on the failing first transaction statically. Built `patches/usb-enum-bisect` a (descriptors only, 0.6.6.1) and b (code only, 0.6.6.2). User flashes a first, tests service mode on the failing socket. `--btquiet` is dead.
 2. **Play capture (Linux, read-only):** current firmware on a Linux host, watch the HID input node while clicking Play; shows whether report `04` is sent at all.
 3. Flash `usb-parity-full-v2` (user's decision) and test: BT triple click toggles USB audio; restart after stop; Play click; Vol± in BT mode after a toggle.
 
