@@ -70,3 +70,9 @@ When win3 wedged the buttons, **BLE/OTA stayed alive** and we re-flashed plan-a-
 - Radio activity is intermittent (advertising and scan windows are a few % duty), while the failure was 8 of 8 attempts; that makes the radio a weak candidate on physical grounds. — [hyp]
 - Built for the experiment, not flashed: `usb-parity-full-v2 --btquiet` (0.6.5.8) calls stock `0x51424` before `0x4fdc4`, stock `0x4f248` after `0x4fe54`, and posts `0x808` on cable unplug. `patches/usb-parity-full-v2/README.md`. — [static]
 
+
+## Zero-flash discriminator result (2026-11-16)
+- Patched firmware in Play+BT service mode: not detected on the Windows PC, detected on the Linux laptop, same as the normal-boot path. — [live, user report; firmware assumed 0.6.5.6, Windows socket not stated]
+- So normal-boot state is cleared: BT radio activity, the skipped `0x51424`, and everything else in the mode-2 difference list are not the cause. The `--btquiet` variant (0.6.5.8) cannot help and should not be flashed. — [live]
+- First-packet path audit, patched vs stock: the address-0 GET_DESCRIPTOR(Device) is served by unchanged code. RGET `0x5ac58` only replaces the type-`0x22` (HID report) branch; DESC/DTOT/FUCTL/BCDDEV are data read after the first packet. The only edits that run before the first reply are FADDRFIX (`0x528ee` → `0x4d744`, applies stock's own pending-address byte `0x20003240`, which is 0 at address 0) and SEHOOK (`0x52912`, SETUPEND branch only). Windows already failed on win2–win6, which had neither. **No edit of ours is on the failing transaction.** — [static]
+- Remaining explanations: (a) the Windows socket/cable where stock worked is not the one that fails now; (b) an edit acts through a path not found statically. Control that separates them: stock 0.6.4.0 in service mode on the exact failing socket with the same cable. Works ⇒ bisect (HID descriptor set / EP0 edits); fails ⇒ host-side, closed. — [decision]
