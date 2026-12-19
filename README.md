@@ -6,16 +6,16 @@ The first target is a Go 4 that powers off during playback while its USB chargin
 
 > **Safety:** the read-only probes send at most one query to the speaker. The `patches/` here are modified firmware that **can be flashed**; they were built and verified entirely offline, and any flashing is a deliberate, user-driven step on present hardware with a proven recovery path. This is reverse-engineered vendor firmware for research — it is not official, and flashing third-party firmware carries brick risk. No firmware or APK binaries are included (only their source links); see the bottom of this file.
 
-## Result (November 2026)
+## Result (December 2026 — `0.6.6.1` / `usb-parity-full-v4`)
 
-A **USB-C audio mode with working physical controls** was achieved on fw 0.6.4.0 (PID `0x20e4`) and confirmed live:
+A **full USB-C audio mode with working physical controls and one-step BT ⇄ USB hand-off** is live-verified on fw `0.6.4.0` (PID `0x20e4`):
 
-- On a **normal boot** (no service-mode chord), plugging USB brings up USB audio through the normal DSP/EQ chain, and **Vol+/Vol−** work (`patches/usb-parity-plan-a-min`).
-- Converting the dead CDC interface to a native **USB HID consumer-control** interface makes **Vol+/Vol− move the host PC's system volume** — captured live on Linux (`patches/usb-parity-hid`).
-- A 2-byte `bcdDevice` bump (`patches/usb-parity-hid-winfix`) addresses a Windows-only enumeration cache issue.
-- Play/Pause over HID needs a `main`-partition change and is tracked as follow-up.
+- **Plug-and-play USB-C audio on a normal boot** (no service-mode chord) on both **Windows** (including AMD xHCI rear USB-C root ports) and **Linux** (`Speakers (JBL Go 4)` with native host software volume scaling via a clean UAC1 topology with no empty Feature Unit).
+- **5-key USB HID consumer-control** (`Vol±`, **1× Play** Play/Pause, **2× Play** Next Track, **3× Play** Previous Track), with HFP phone-call priority.
+- **One-step BT ⇄ USB switching:** BT triple-click toggles USB audio ON/OFF and cleanly yields active BT A2DP without disconnecting BT or disabling BLE; unplugging USB-C automatically tears down USB and restores Bluetooth.
+- **Custom EQ resend**, **power-on with USB-C already plugged in**, **off-charging storm fix**, and **Windows BLE OTA (`tools/ota_sender.py --ack`)**.
 
-Details and the reliable BLE OTA recipe are in [docs/findings/usb-mode.md](docs/findings/usb-mode.md) and [docs/findings/ota.md](docs/findings/ota.md). All patches keep the `main`/DSP partitions byte-identical to stock, and every change sits on a USB-only path so a no-USB boot stays stock and BLE/OTA-recoverable.
+Full build, verification, and flashing guide: **[docs/USB_AUDIO_FIRMWARE.md](docs/USB_AUDIO_FIRMWARE.md)** · Status: [docs/STATUS.md](docs/STATUS.md) · Patch: [`patches/usb-parity-full-v4/`](patches/usb-parity-full-v4/). `part2` (DSP) and `part3` stay byte-identical to stock, and a no-USB boot remains stock and BLE/OTA-recoverable.
 
 ## Current observations
 
