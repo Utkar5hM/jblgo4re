@@ -43,7 +43,9 @@ OP_VER_RESP = 0x4B
 OP_TRIGGER = 0x4D
 OP_TRIGGER_RESP = 0x4C
 
-TWO_BYTE_LEN = {0x44, 0x97, 0x98, 0x99}
+# On BLE (channel 0), stage0 0x577e0 (`cbz r0, #0x57802`) uses 1-byte length for 0x44!
+# Only 0x97-0x99 use 2-byte length on BLE (0x44 uses 2-byte length only on BR/EDR SPP).
+TWO_BYTE_LEN = {0x97, 0x98, 0x99}
 
 DEBUG = False
 
@@ -134,7 +136,7 @@ def plan(blob, parts, version, mtu):
 # ---------------------------------------------------------------------------
 # transmit / commit modes (BLE)
 
-async def run_ble(blob, version, address, scan_seconds, commit, mtu_arg, pace_arg, assume_yes):
+async def run_ble(blob, version, address, scan_seconds, commit, mtu_arg, pace_arg, assume_yes, ack_mode=False):
     import subprocess
     from bleak import BleakClient, BleakScanner
 
@@ -212,12 +214,15 @@ async def run_ble(blob, version, address, scan_seconds, commit, mtu_arg, pace_ar
             return resp if resp[1] in cmds else resp  # caller checks
 
         async def abort(msg):
-            print(f"ABORT: {msg}", file=sys.stderr)
+            print(f"ABORT: {msg}", file=sys.stderr, flush=True)
             try:
                 await send(OP_CANCEL, b"\x01")
             except Exception:
                 pass
-            await client.stop_notify(NOTIFY)
+            try:
+                await client.stop_notify(NOTIFY)
+            except Exception:
+                pass
             raise SystemExit(2)
 
         # 1) version
@@ -257,46 +262,119 @@ async def run_ble(blob, version, address, scan_seconds, commit, mtu_arg, pace_ar
         while not acks.empty():
             acks.get_nowait()
 
-        while off < total:
-            part = blob[off:off + chunk]
-            await send(OP_DATA, bytes([idx & 0xFF]) + part, response=False)
-            off += len(part)
-            idx += 1
-            await asyncio.sleep(pace)
-            # drain any notifications without blocking.
-            #   0x00 with nonzero status  = hard cmd error -> abort
-            #   0x45 .. 02 ff             = packet rejected (pkgIndex != device counter).
-            #     one dropped packet desyncs the counter and every later packet is
-            #     rejected, leaving the inactive bank incomplete, so a run of these
-            #     means the transfer is already doomed -> abort instead of streaming blind.
-            saw_reject = False
-            while not acks.empty():
-                r = acks.get_nowait()
-                if r[1] == 0x00 and r[2] >= 1 and r[3] != 0:
-                    await abort(f"device error {r.hex()} near chunk {idx} off 0x{off:x}")
-                if r[1] == OP_SECT and len(r) >= 5 and r[3] == 0x02 and r[4] == 0xFF:
-                    saw_reject = True
-                    mism_total += 1
-                    if mism_first is None:
-                        mism_first = (idx, off)
-            if saw_reject:
-                mism_run += 1
-                if mism_run >= DESYNC_ABORT:
-                    await abort(
-                        f"counter desync: {mism_run} consecutive rejects, first at frame "
-                        f"{mism_first[0]} (off 0x{mism_first[1]:x}). The device is not "
-                        f"accepting sequential pkgIndex -> POWER-CYCLE the speaker (resets "
-                        f"its receive-counter) and re-run. Nothing was applied.")
-            else:
-                mism_run = 0
-            if idx % 256 == 0 or off >= total:
-                extra = f"  rejects={mism_total}" if mism_total else ""
-                print(f"  sent {off}/{total} ({100*off//total}%)  frames={idx}{extra}")
+        if ack_mode:
+            # App-faithful ACK protocol with sliding window (docs/findings/ota.md:95,
+            # stage0 0x58036..0x58114): speaker ACKs every accepted packet with
+            # aa 45 02 <seq&0xff>. Keeping up to `win` packets in flight saturates
+            # Windows BLE (~60-90s total) while staying 100% lossless via rewind on stall.
+            win = 8
+            total_frames = (total + chunk - 1) // chunk
+            acked_idx = 0       # next frame index we need an ACK for
+            next_idx = 0        # next frame index to send
+            retries_total = 0
+            last_progress = asyncio.get_event_loop().time()
+            next_print = 256
 
-        if mism_total:
-            await abort(f"{mism_total} packets were rejected during the stream; the inactive "
-                        f"bank is incomplete and 0x4d would fail its whole-file verify. "
-                        f"Power-cycle the speaker and re-run. Nothing was applied.")
+            def handle_notif(r):
+                nonlocal acked_idx, last_progress
+                if r[1] == 0x00 and r[2] >= 1 and r[3] != 0:
+                    return f"device error {r.hex()} at acked={acked_idx}"
+                if r[1] == OP_SECT and len(r) >= 4 and r[3] in (3, 4, 5):
+                    return f"device OTA status error {r.hex()} at acked={acked_idx}"
+                if r[1] == OP_SECT and len(r) >= 5 and r[3] == 0x02:
+                    got_seq = r[4]
+                    if got_seq == 0xFF and acked_idx == 0:
+                        return None  # idle heartbeat before first commit
+                    # Advance acked_idx if got_seq is in [acked_idx, next_idx - 1]
+                    in_flight = next_idx - acked_idx
+                    if in_flight > 0:
+                        delta = (got_seq - (acked_idx & 0xFF)) & 0xFF
+                        if delta < in_flight:
+                            acked_idx += delta + 1
+                            last_progress = asyncio.get_event_loop().time()
+                return None
+
+            while acked_idx < total_frames:
+                # Drain any queued notifications first
+                while not acks.empty():
+                    err_msg = handle_notif(acks.get_nowait())
+                    if err_msg:
+                        await abort(err_msg)
+
+                # Fill the window up to `win` packets in flight
+                while next_idx < total_frames and (next_idx - acked_idx) < win:
+                    p_off = next_idx * chunk
+                    part = blob[p_off:p_off + chunk]
+                    await send(OP_DATA, bytes([next_idx & 0xFF]) + part, response=False)
+                    next_idx += 1
+                    await asyncio.sleep(pace)
+                    while not acks.empty():
+                        err_msg = handle_notif(acks.get_nowait())
+                        if err_msg:
+                            await abort(err_msg)
+
+                if acked_idx >= next_print or acked_idx >= total_frames:
+                    done_bytes = min(acked_idx * chunk, total)
+                    print(f"  acked {done_bytes}/{total} ({100*done_bytes//total}%)  "
+                          f"frames={acked_idx}/{total_frames}  retries={retries_total}", flush=True)
+                    while next_print <= acked_idx:
+                        next_print += 256
+
+                if acked_idx >= total_frames:
+                    break
+
+                # Wait briefly for the next ACK
+                try:
+                    r = await asyncio.wait_for(acks.get(), 0.4)
+                    err_msg = handle_notif(r)
+                    if err_msg:
+                        await abort(err_msg)
+                except asyncio.TimeoutError:
+                    now = asyncio.get_event_loop().time()
+                    if now - last_progress > 15.0:
+                        await abort(
+                            f"stalled at frame {acked_idx}/{total_frames} for 15s. "
+                            f"Power-cycle the speaker and re-run. Nothing was applied.")
+                    # Rewind window to acked_idx and retransmit
+                    next_idx = acked_idx
+                    retries_total += 1
+            off = total
+            idx = total_frames
+        else:
+            while off < total:
+                part = blob[off:off + chunk]
+                await send(OP_DATA, bytes([idx & 0xFF]) + part, response=False)
+                off += len(part)
+                idx += 1
+                await asyncio.sleep(pace)
+                saw_reject = False
+                while not acks.empty():
+                    r = acks.get_nowait()
+                    if r[1] == 0x00 and r[2] >= 1 and r[3] != 0:
+                        await abort(f"device error {r.hex()} near chunk {idx} off 0x{off:x}")
+                    if r[1] == OP_SECT and len(r) >= 5 and r[3] == 0x02 and r[4] == 0xFF:
+                        saw_reject = True
+                        mism_total += 1
+                        if mism_first is None:
+                            mism_first = (idx, off)
+                if saw_reject:
+                    mism_run += 1
+                    if mism_run >= DESYNC_ABORT:
+                        await abort(
+                            f"counter desync: {mism_run} consecutive rejects, first at frame "
+                            f"{mism_first[0]} (off 0x{mism_first[1]:x}). The device is not "
+                            f"accepting sequential pkgIndex -> POWER-CYCLE the speaker (resets "
+                            f"its receive-counter) and re-run. Nothing was applied.")
+                else:
+                    mism_run = 0
+                if idx % 256 == 0 or off >= total:
+                    extra = f"  rejects={mism_total}" if mism_total else ""
+                    print(f"  sent {off}/{total} ({100*off//total}%)  frames={idx}{extra}", flush=True)
+
+            if mism_total:
+                await abort(f"{mism_total} packets were rejected during the stream; the inactive "
+                            f"bank is incomplete and 0x4d would fail its whole-file verify. "
+                            f"Power-cycle the speaker and re-run. Nothing was applied.")
 
         await asyncio.sleep(0.5)
         print("transfer complete (all bytes streamed); inactive bank written (reversible until 0x4d).")
@@ -341,19 +419,20 @@ def main():
     ap.add_argument("--pace", type=float, default=0.008, help="seconds between data packets (default 8ms)")
     ap.add_argument("--debug", action="store_true", help="print every BLE frame sent/received")
     ap.add_argument("--yes", action="store_true", help="with --commit: skip the interactive FLASH prompt (operator pre-authorized)")
+    ap.add_argument("--ack", action="store_true", help="app-faithful stop-and-wait ACK mode (wait for aa 45 02 <seq> per packet)")
     args = ap.parse_args()
     global DEBUG
     DEBUG = args.debug
 
     blob, parts = parse_and_verify(args.container)
-    print(f"container verified: {len(parts)} partitions, all per-partition CRCs OK\n")
+    print(f"container verified: {len(parts)} partitions, all per-partition CRCs OK\n", flush=True)
 
     if not args.transmit:
         if args.commit:
             ap.error("--commit requires --transmit")
         plan(blob, parts, args.version, args.mtu or 247)
         return
-    asyncio.run(run_ble(blob, args.version, args.address, args.scan_seconds, args.commit, args.mtu, args.pace, args.yes))
+    asyncio.run(run_ble(blob, args.version, args.address, args.scan_seconds, args.commit, args.mtu, args.pace, args.yes, args.ack))
 
 
 if __name__ == "__main__":

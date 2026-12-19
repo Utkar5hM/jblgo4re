@@ -1,20 +1,15 @@
 # Status board
 
-_Lead-owned. Updated 2026-11-15._
+_Lead-owned. Updated 2026-12-19._
 
-## Current state (2026-11-15)
-- **Works live:** normal-boot USB-C audio through the DSP/EQ chain on Linux and Windows; Vol± move the host volume over USB HID (`usb-parity-hid` → `…-win8` → `…-winvol` line). `[live]`
-- **Broken live in `usb-parity-full` (0.6.5.6):** Play/Pause to the host and the BT triple-press BT⇄USB switch both do nothing. `[live, user report]` (That 0.6.5.6 is the build on the device is assumed, not read back.)
-  - BT triple-press: root-caused. The hook sat on main event `0x1c`, which the BT button never produces (click → main `0x03`), and rapid presses fold into a stage0 triple-click gesture with no key-table entry. `[static]` findings/buttons.md round 7.
-  - Play/Pause: the stage0 delivery path is identical to the live-proven Vol± path up to the router (gesture machine, filter, per-state pre-filters, dispatcher all re-read), so the fault is in 0.6.5.6's private sender or host-side. One concrete mechanism found (busy byte left set by the stock sender makes the private sender drop reports); not confirmed as the live cause. `[static]`/`[hyp]` buttons.md round 8.
-- **Candidate built, not flashed: `usb-parity-full-v2` (0.6.5.7).** stage0 only, main back to stock. BT triple click → stock `0x808`/`0x806` USB stop/start; Play via the sender Vol± uses. Passes the emulated functional test (`emu_test.py`); stop → start shown symmetric in stock code. `patches/usb-parity-full-v2/`. `[static]`
-- **Windows "needs a hub" is REOPENED.** Stock service mode enumerated on the user's Windows PC without a hub (same port not yet confirmed). All mode-2 differences are now enumerated: charging and clocks are the same; the difference is that stock service mode has BLE advertising, BT scanning and the BT link off. Whether that matters is `[hyp]` and physically weak (intermittent radio vs 8/8 failures). findings/usb-enumeration.md (bottom).
-- **Experimental variant built, not flashed: `usb-parity-full-v2 --btquiet` (0.6.5.8).** v2 + stock's own BT-quiet/undo calls around USB start/stop + USB stop on unplug. Makes the speaker BT-invisible (incl. BLE OTA) while any cable is in, wall chargers included. Only worth flashing if next action 1 says "enumerates". `[static]`
+## Current state (2026-12-19)
+- **FLASHED & WORKING LIVE: `usb-parity-full-v3` (`0.6.6.0`).** Stage0-only (`main`/`part2`/`part3` byte-identical to stock). Confirmed live on Windows Rear USB-C (`6&F7C04ED&0&1`, `REV_0004`, zero `VID_0000` errors): USB audio plays through `Speakers (JBL Go 4)` with native Windows software volume scaling, physical `Vol±` and `Play/Pause` work over HID, unplug teardown restores BT, and BT triple-click toggles USB⇄BT. Fixed Windows `usbaudio.sys` missing `#msft_wave`/`#msft_topo` by removing empty Feature Unit 2 (`Input Terminal 1 → Output Terminal 3` directly). Fixed `tools/ota_sender.py` BLE `0x44` 1-byte length framing + 8-packet sliding-window `--ack` mode for reliable Windows BLE OTA. `[live]`
+- **Known remaining UX quirk on `0.6.6.0`:** When BT A2DP is already actively streaming/connected and you switch to USB via BT triple-click, `[main] 0x92298` (`0x922c0: ldrb r1, [r3, #0x11]`) defers USB audio because A2DP owns the stream (`obj+0x11 == 1`). Disconnecting BT and toggling USB off→on lets USB claim the DSP stream. `[live]`/`[static]`
+- **Full audit + Windows PnP forensics completed (`2026-12-18`).** Both unmodified stock `0.6.4.0` (`2026-04-24`, `2026-10-31`) AND patched `0.6.5.6` (`REV_0003`) were intermittent on Rear USB-C (`6&F7C04ED&0&1`); `usb-enum-bisect` and `--btquiet` are **retired** (`docs/findings/usb-enumeration.md` bottom). `[live]`
 
 ## Next actions (need the user, present)
-1. **Windows root port: bisect by flashing.** Service-mode test failed on the patched build (2026-11-16) and the user confirmed it is the socket where stock worked, so one of our edits is the cause; none is on the failing first transaction statically. Built `patches/usb-enum-bisect` a (descriptors only, 0.6.6.1) and b (code only, 0.6.6.2). User flashes a first, tests service mode on the failing socket. `--btquiet` is dead.
-2. **Play capture (Linux, read-only):** current firmware on a Linux host, watch the HID input node while clicking Play; shows whether report `04` is sent at all.
-3. Flash `usb-parity-full-v2` (user's decision) and test: BT triple click toggles USB audio; restart after stop; Play click; Vol± in BT mode after a toggle.
+1. **Optional follow-up (`0.6.6.1`):** Hand off audio cleanly from active BT A2DP → USB when switching to USB (either pause/yield A2DP before `0x4fdc4` from stage0, or allow USB preemption in `main` `0x92298`).
+2. **Do NOT flash `usb-enum-bisect` (`0.6.6.1`/`0.6.6.2`) or `0.6.5.8 --btquiet`:** retired by 2026-12-18 PnP forensics.
 
 ## Open leads
 - **Chord does not power off on 0.6.5.6 (user, 2026-11-16).** Key path is stock; open: was the cable in (USB stack open while main is asked to power down), and does the power key still switch off. Details: findings/usb-mode.md bottom.
