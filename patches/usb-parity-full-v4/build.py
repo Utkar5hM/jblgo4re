@@ -57,14 +57,14 @@ S_BASE = b.STAGE0_BASE
 M_BASE = 0x0
 OUT = ROOT / "captures/patch-candidates/usb-parity-full-v4"
 NAME = "Go4_ota_all0640_usbparity_full_v4.bin"
-REPORTED_VERSION = "0.6.6.1"
+REPORTED_VERSION = "0.6.6.2"
 DEAD_LO, DEAD_HI = 0x4d71c, 0x4dd7a
 
 USBOBJ = 0x20000598
 FADDR_PENDING = 0x20003240
 
 EDIT4_NEW = bytes.fromhex("3233")        # adds r3,#0x32 -> '6'
-EDIT8_NEW = bytes.fromhex("3131")        # adds r1,#0x31 -> '1' (0.6.6.1)
+EDIT8_NEW = bytes.fromhex("3231")        # adds r1,#0x32 -> '2' (0.6.6.2)
 
 # ---- UAC1 (no empty Feature Unit 2) + 5-key HID Consumer Control (31 B) ----
 BCDDEV_V4_NEW = bytes.fromhex("0500")    # bcdDevice 0x0005 (fresh HID+UAC1)
@@ -344,6 +344,38 @@ abort:
 pop {{r4, pc}}
 """
 
+# Idle timer callback (0x5526c, 1s periodic "idle" timer):
+# Whenever USB power (VBUS, 0x540a0() != 0) is connected (PC, laptop, or wall
+# charger), keep idle_seconds ([0x200010b8]) reset to 0 so the 18-minute
+# inactivity timeout (0x907 -> State 4 standby 0x908) never fires while on power.
+# On battery (0x540a0() == 0), runs the exact stock 1,080s (18 min) countdown
+# and posts 0x907 -> 0x902 reason 1. Thermal (reason 8) and low-battery (reason 6)
+# cutoffs remain 100% stock.
+IDLEHOOK_ADDR = 0x5526c
+IDLEHOOK_OLD  = bytes.fromhex("06490868")  # ldr r1,[pc,#0x18]; ldr r0,[r1]
+IDLECAVE_ASM = """
+push {r4, lr}
+bl #0x540a0
+movw r1, #0x10b8
+movt r1, #0x2000
+cbz r0, on_batt
+movs r0, #0
+str r0, [r1]
+pop {r4, pc}
+on_batt:
+ldr r0, [r1]
+adds r0, r0, #1
+str r0, [r1]
+cmp.w r0, #0x438
+blo done
+movs r2, #0
+movs r1, #0
+movw r0, #0x907
+bl #0x51ff8
+done:
+pop {r4, pc}
+"""
+
 # ---- Main partition caves (in 0xFF tail pad @0xd50e8, outside code_len 0xd50cc) ----
 M_INNER_CRC_LEN_OFF = 0xd50cc
 M_INNER_CRC_OFF     = 0xd50d0
@@ -449,7 +481,7 @@ def main():
     sehook = b.assemble(f"b.w #{b.SECAVE_ADDR:#x}", b.SEHOOK_ADDR) + bytes.fromhex("00bf")
     secave = b.assemble(b.SECAVE_ASM, b.SECAVE_ADDR)
     assert b.assemble("adds r3,#0x32", b.EDIT4_ADDR) == EDIT4_NEW
-    assert b.assemble("adds r1,#0x31", b.EDIT8_ADDR) == EDIT8_NEW
+    assert b.assemble("adds r1,#0x32", b.EDIT8_ADDR) == EDIT8_NEW
 
     # VOLCAVE_V4 @0x4d768
     def asm_vol(tbl_addr):
@@ -515,7 +547,11 @@ def main():
     cavebu = b.assemble(CAVEBU_V4_ASM, cavebu_addr)
     redir = b.assemble(f"bl #{cavebu_addr:#x}", b.REDIR_ADDR)
 
-    assert cavebu_addr + len(cavebu) <= DEAD_HI, f"stage0 cave overflow {cavebu_addr + len(cavebu):#x}"
+    idlecave_addr = align4(cavebu_addr + len(cavebu))
+    idlecave = b.assemble(IDLECAVE_ASM, idlecave_addr)
+    idlehook = b.assemble(f"b.w #{idlecave_addr:#x}", IDLEHOOK_ADDR)
+
+    assert idlecave_addr + len(idlecave) <= DEAD_HI, f"stage0 cave overflow {idlecave_addr + len(idlecave):#x}"
 
     # ---- Assemble main caves ----
     m_start_addr = M_CAVE_BASE
@@ -569,6 +605,8 @@ def main():
         ("BOOTCAVE",   boot_addr,        s_stock(boot_addr, len(bootcave)), bootcave),
         ("REDIR",      b.REDIR_ADDR,     b.REDIR_OLD,     redir),
         ("CAVEBU",     cavebu_addr,      s_stock(cavebu_addr, len(cavebu)), cavebu),
+        ("IDLEHOOK",   IDLEHOOK_ADDR,    IDLEHOOK_OLD,    idlehook),
+        ("IDLECAVE",   idlecave_addr,    s_stock(idlecave_addr, len(idlecave)), idlecave),
     ]
 
     M_EDITS = [
@@ -608,6 +646,7 @@ def main():
         ("PWROFFCAVE", pwroff_addr,      len(pwroffcave), PWROFFHOOK_ADDR),
         ("BOOTCAVE",   boot_addr,        len(bootcave),   BOOTHOOK_ADDR),
         ("CAVEBU",     cavebu_addr,      len(cavebu),     b.REDIR_ADDR),
+        ("IDLECAVE",   idlecave_addr,    len(idlecave),   IDLEHOOK_ADDR),
     ]
     print("stage0 cave verification:")
     for nm, ad, ln, hook in s_caves:
@@ -669,10 +708,10 @@ def main():
     extract(b.CONTAINER, stock_rex)
     man = json.loads((rex / "manifest.json").read_text())
 
-    s_exp = {b.S_INNER_CRC_OFF + k for k in range(4)}
+    s_exp = {b.S_INNER_CRC_OFF + k for k in range(4) if s_img[b.S_INNER_CRC_OFF + k] != stock_s[b.S_INNER_CRC_OFF + k]}
     for nm, ad, old, new in S_EDITS:
         s_exp |= {ad - S_BASE + k for k in range(len(new)) if old[k] != new[k]}
-    m_exp = {M_INNER_CRC_OFF + k for k in range(4)}
+    m_exp = {M_INNER_CRC_OFF + k for k in range(4) if m_img[M_INNER_CRC_OFF + k] != stock_m[M_INNER_CRC_OFF + k]}
     for nm, ad, old, new in M_EDITS:
         m_exp |= {ad - M_BASE + k for k in range(len(new)) if old[k] != new[k]}
 

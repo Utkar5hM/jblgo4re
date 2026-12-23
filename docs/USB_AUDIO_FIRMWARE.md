@@ -1,4 +1,4 @@
-# JBL Go 4 USB-C Audio Firmware (`0.6.6.1` / `usb-parity-full-v4`)
+# JBL Go 4 USB-C Audio Firmware (`0.6.6.2` / `usb-parity-full-v4`)
 
 Complete technical guide for the finished, live-verified USB-C audio firmware on the **JBL Go 4** (base `0.6.4.0`, PID `0x20e4`, Zgmicro WS9652A).
 
@@ -16,13 +16,14 @@ Complete technical guide for the finished, live-verified USB-C audio firmware on
   - **BT triple-click** toggles USB audio ON/OFF cleanly.
   - Switching to USB while Bluetooth A2DP is streaming automatically yields A2DP in `main` (without disconnecting BT or disabling BLE) so USB audio plays in one step.
   - **Unplugging USB-C** tears down the USB stack, clears session state, and restores Bluetooth audio + speaker-internal `Vol±` immediately.
+- **No 18-minute auto-standby while connected to power (`0.6.6.2`):** Holds the stock 18-minute `"idle"` timer (`0x5526c`) at `0` whenever USB power (`0x540a0() != 0`, PC or wall charger) is present, while keeping the stock 18-minute battery auto-off when unplugged and leaving NTC thermal (reason `8`) and low-battery (reason `6`) cutoffs 100% intact.
 - **Custom EQ & boot-plugged support:** Resends the stored custom EQ profile (`0x43184`) on normal-mode USB start, auto-starts USB when powering on with a cable already seated, suppresses USB during powered-off charging (`byte0 == 0`), and stops USB cleanly on normal-mode power-off (`0x902`).
 
 ## Architecture (`patches/usb-parity-full-v4/`)
 
 | Partition | Diff vs Stock `0.6.4.0` | Summary |
 |---|---|---|
-| `stage0` (id 1) | 741 bytes | `CAVE0` (`byte0 == 1` + 8B SP align), `CAVEBU` (re-entry guard, cable check, 180 ms settle, timeout abort, session clear, `0x43184` EQ resend), `BOOTCAVE` (`0x901` boot-with-USB), `UNPLUGCAVE`, `STOPCAVE`, `PWROFFCAVE`, `VOLCAVE`, shared `MEDIA` helper + Play/Next/Prev trampolines, `BTCAVE` + key-table entry 15, UAC1 no-Feature-Unit + 31-byte 5-key HID descriptors (`bcdDevice 0x0005`). |
+| `stage0` (id 1) | 792 bytes | `CAVE0` (`byte0 == 1` + 8B SP align), `CAVEBU` (re-entry guard, cable check, 180 ms settle, timeout abort, session clear, `0x43184` EQ resend), `BOOTCAVE` (`0x901` boot-with-USB), `IDLECAVE` (`0x5526c` → `0x4d954`, keep awake while USB VBUS present), `UNPLUGCAVE`, `STOPCAVE`, `PWROFFCAVE`, `VOLCAVE`, shared `MEDIA` helper + Play/Next/Prev trampolines, `BTCAVE` + key-table entry 15, UAC1 no-Feature-Unit + 31-byte 5-key HID descriptors (`bcdDevice 0x0005`). |
 | `main` (id 2) | 111 bytes | `MAIN_USBSTART_CAVE` (`0x922e2` → `0xd50e8`): HFP guard (`0x8fa60() == 2`) + stock media-only A2DP yield (`0x8c138` → `0x8bf80` → `0x8926c` → `0x8bdd4` → `0x8cac8` → `0x8c7fc`). `MAIN_USBSTOP_CAVE` (`0x9237a` → `0xd513c`): clears stale deferred USB bit `0x10000000` unconditionally. |
 | `part2` (id 3, DSP) | **0 bytes (identical)** | Stock CoolFlux DSP image untouched. |
 | `part3` (id 6) | **0 bytes (identical)** | Stock partition untouched. |
@@ -43,7 +44,7 @@ All boot, reset, scatter-load, RTOS, BLE, and OTA paths remain byte-identical to
      captures/patch-candidates/usb-parity-full-v4/stage0_patched.bin \
      captures/patch-candidates/usb-parity-full-v4/main_patched.bin
    ```
-   Expected: **18/18 Unicorn tests PASS**, 0 unexpected diff bytes, all 4 outer CRCs + both inner CRCs valid, MD5 `036e58d60f6f443db14255799a55c69c`.
+   Expected: **21/21 Unicorn tests PASS**, 0 unexpected diff bytes, all 4 outer CRCs + both inner CRCs valid, MD5 `32ba33ef8baa2654c56db2fc68d92982`.
 
 ## Flashing Over BLE (Windows or Linux)
 
@@ -63,7 +64,7 @@ python -u tools/ota_sender.py \
   captures/patch-candidates/usb-parity-full-v4/Go4_ota_all0640_usbparity_full_v4.bin \
   --transmit --ack --mtu 247 --commit
 
-# 4. Confirm 0.6.6.1 booted
+# 4. Confirm 0.6.6.2 booted
 python tools/ble_probe.py
 ```
 

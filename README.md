@@ -6,13 +6,14 @@ The first target is a Go 4 that powers off during playback while its USB chargin
 
 > **Safety:** the read-only probes send at most one query to the speaker. The `patches/` here are modified firmware that **can be flashed**; they were built and verified entirely offline, and any flashing is a deliberate, user-driven step on present hardware with a proven recovery path. This is reverse-engineered vendor firmware for research — it is not official, and flashing third-party firmware carries brick risk. No firmware or APK binaries are included (only their source links); see the bottom of this file.
 
-## Result (December 2026 — `0.6.6.1` / `usb-parity-full-v4`)
+## Result (December 2026 — `0.6.6.2` / `usb-parity-full-v4`)
 
-A **full USB-C audio mode with working physical controls and one-step BT ⇄ USB hand-off** is live-verified on fw `0.6.4.0` (PID `0x20e4`):
+Both original goals — **fixing spontaneous plugged-in power-offs** and building a **full USB-C audio mode with working physical controls and one-step BT ⇄ USB hand-off** — are live-verified on fw `0.6.4.0` (PID `0x20e4`):
 
 - **Plug-and-play USB-C audio on a normal boot** (no service-mode chord) on both **Windows** (including AMD xHCI rear USB-C root ports) and **Linux** (`Speakers (JBL Go 4)` with native host software volume scaling via a clean UAC1 topology with no empty Feature Unit).
 - **5-key USB HID consumer-control** (`Vol±`, **1× Play** Play/Pause, **2× Play** Next Track, **3× Play** Previous Track), with HFP phone-call priority.
 - **One-step BT ⇄ USB switching:** BT triple-click toggles USB audio ON/OFF and cleanly yields active BT A2DP without disconnecting BT or disabling BLE; unplugging USB-C automatically tears down USB and restores Bluetooth.
+- **No 18-minute auto-standby while connected to power (`0.6.6.2`):** Keeps the speaker awake whenever USB power (PC or wall charger) is attached, while preserving the stock 18-minute battery auto-off when unplugged and keeping thermal/low-battery safety cutoffs 100% stock.
 - **Custom EQ resend**, **power-on with USB-C already plugged in**, **off-charging storm fix**, and **Windows BLE OTA (`tools/ota_sender.py --ack`)**.
 
 Full build, verification, and flashing guide: **[docs/USB_AUDIO_FIRMWARE.md](docs/USB_AUDIO_FIRMWARE.md)** · Status: [docs/STATUS.md](docs/STATUS.md) · Patch: [`patches/usb-parity-full-v4/`](patches/usb-parity-full-v4/). `part2` (DSP) and `part3` stay byte-identical to stock, and a no-USB boot remains stock and BLE/OTA-recoverable.

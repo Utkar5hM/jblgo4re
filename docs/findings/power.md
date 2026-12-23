@@ -1,6 +1,19 @@
-# Power-off paths (plugged-in shutdown)
+# Power-off paths (plugged-in shutdown — RESOLVED in `0.6.6.2`)
 
-_Migrated verbatim from RE_NOTES.md on 2026-11-02; tighten bullets when touched. Addresses are 0.6.4.0 unless marked 0600._
+## Root Cause Confirmed (2026-12-20 / live-verified 2026-12-23)
+
+- **18-minute `"idle"` timer (`stage0 0x57a90` → callback `0x5526c`):** On `0x900` (Normal ON), `stage0` creates a 1,000 ms periodic RTOS timer `"idle"` that increments `*(uint32_t*)0x200010b8` up to `0x438` (**1,080 s = 18.0 min**) and posts `0x907`.
+- **Bluetooth-only activity predicate (`stage0 0x51714` → `0x425ec`):** Only pauses `"idle"` (`0x100`) when Classic BT A2DP is in `AVDTP_START` (`runs+0x02 == 2`), HFP SCO is active (`runs+0x06 == 5`), or Auracast is active (`runs+0x0b != 0`). It never checks USB audio (`USBOBJ`), and host OS BT stacks send `AVDTP_SUSPEND` after a few seconds of quiet desktop/game audio — causing the 18-minute countdown to run during both USB-C playback and quiet BT gaps even at 100% battery.
+- **Why quick-pressing Power woke it instantly (`0x908` State 4 Charging-Standby):** When `0x907` fires while plugged into USB power (`0x4d578() == 0`, VBUS GPIO `0x200` high), `0x57b94` does **not** post `0x902` — it posts **`0x908`** (State 4 Charging-Standby: turns off the power LED, disconnects BT, enables PMIC charge-bypass via `0x1d00` → `0x50cf4`), leaving both MCUs powered. A single quick press of Power (`0x0e06`) hits `0x57cc4` → `0x909` and wakes the speaker immediately without rebooting.
+- **Safety cutoffs audited & kept stock:**
+  - `0x53aec` (`0x902` reason `8`): genuine NTC thermal protection (ADC ch 0, 3-sample median + 3-of-5 majority vote). Untouched.
+  - `0x59328` (`0x902` reason `6`): low-battery level-0 × 8 (4 min); impossible plugged in or at 100% (`0x57990` forces level `6` at charge-complete). Untouched.
+  - `0x50d30` (`0x902` reason `6`): aborts whenever VBUS is present (`0x49520(0x200, 0) != 0`), and `[0x200000b0]` has zero non-zero writers in `0.6.4.0`. Untouched.
+- **Fix in `0.6.6.2` (`IDLEHOOK` @ `0x5526c` → `IDLECAVE` @ `0x4d954`):** Whenever USB VBUS is present (`0x540a0() != 0`, PC or wall charger), holds `idle_seconds` (`0x200010b8`) at `0`. On battery (`0x540a0() == 0`), runs the exact stock 1,080 s countdown → `0x907` → `0x902` reason `1`.
+
+---
+
+_Earlier notes migrated verbatim from RE_NOTES.md on 2026-11-02; addresses are 0.6.4.0 unless marked 0600._
 
 - Partition 0 has an `AT+HMDevVER` command and an `AT+HMPowerOff` command in a command parser around `0x4d6d8`. The latter queues message `0x902` with parameter `7`. The transport for these commands is not yet identified; do not send them blindly.
 

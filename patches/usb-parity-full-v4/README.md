@@ -1,14 +1,14 @@
 # usb-parity-full-v4 (stage0 + minimal main caves)
 
-Supersedes `usb-parity-full-v3` (`0.6.6.0`), fixing the remaining BT⇄USB
-handoff, EQ, boot-plugged, and HID media-key defects from the 2026-12-19 Astra
-6.3 Med audit. Reports **0.6.6.1**. Offline-built and verified; never transmitted.
+Supersedes `usb-parity-full-v3` (`0.6.6.0`), fixing the BT⇄USB handoff, EQ,
+boot-plugged, HID media-key, and 18-minute plugged-in auto-standby issues.
+Reports **0.6.6.2** (live-verified).
 
 - Build/verify: `python patches/usb-parity-full-v4/build.py`
 - Emulated functional test (Unicorn, BOTH `stage0` and `main` caves + 8-byte SP
-  alignment check): `python patches/usb-parity-full-v4/emu_test.py captures/patch-candidates/usb-parity-full-v4/stage0_patched.bin captures/patch-candidates/usb-parity-full-v4/main_patched.bin` → **ALL PASS**
+  alignment check): `python patches/usb-parity-full-v4/emu_test.py captures/patch-candidates/usb-parity-full-v4/stage0_patched.bin captures/patch-candidates/usb-parity-full-v4/main_patched.bin` → **21/21 ALL PASS**
 - Container (gitignored): `captures/patch-candidates/usb-parity-full-v4/Go4_ota_all0640_usbparity_full_v4.bin`,
-  md5 `036e58d60f6f443db14255799a55c69c` (stage0 diff 741 B, main diff 111 B;
+  md5 `32ba33ef8baa2654c56db2fc68d92982` (stage0 diff 792 B, main diff 111 B;
   `part2`/`part3` byte-identical to stock; all 4 outer CRCs + both inner CRCs validated).
 
 ## What changed vs `0.6.6.0` (`v3`)
@@ -29,3 +29,10 @@ handoff, EQ, boot-plugged, and HID media-key defects from the 2026-12-19 Astra
    Expands Consumer Control HID report to 31 B (`bcdDevice 0x0005`), hooks Play
    double-click (`0x4f87c`) and triple-click (`0x4f892`) through shared `MEDIA`
    helper (`0x4d7a4`), and checks `0x4fae0() >= 2` (active call) before HID.
+6. **`[stage0]` No 18-minute auto-standby while connected to power (`IDLEHOOK` @ `0x5526c` → `0x4d954`, added in `0.6.6.2`):**
+   Hooks the 1-second `"idle"` timer callback (`0x5526c`). When USB VBUS is
+   present (`0x540a0() != 0`, PC or wall charger), holds `idle_seconds`
+   (`0x200010b8`) at `0` so `0x907` / State 4 standby (`0x908`) never fires.
+   When unplugged on battery (`0x540a0() == 0`), runs the exact stock 1,080 s
+   (18 min) countdown → `0x907` → `0x902` reason `1`. NTC thermal (`0x53aec`,
+   reason `8`) and low-battery (`0x59328`, reason `6`) cutoffs remain 100% stock.

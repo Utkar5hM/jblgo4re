@@ -186,5 +186,28 @@ r0 = call(uc, cave, 0x2004e000)
 check("main USBSTOP (state=0) -> clears 0x10000000 first, then returns 0x8e8c0()=0",
       calls == [(0x8d658, 0x10000000, 0, 0), (0x8e8c0, 0, 0, 0)] and r0 == 0 and not mis)
 
+# 6. IDLEHOOK (@0x5526c -> IDLECAVE): never times out while USB power (VBUS) is present;
+#    on battery, runs stock 1,080s (18-min) countdown and posts 0x907.
+uc, calls, mis = s_uc({0x540a0: 1, 0x51ff8: 0})
+uc.mem_write(0x200010b8, struct.pack("<I", 0x437))  # 1,079 s
+call(uc, 0x5526c, 0x20007000)
+cnt = struct.unpack("<I", uc.mem_read(0x200010b8, 4))[0]
+check("IDLEHOOK (plugged into PC/wall, 1079s) -> resets idle_seconds=0, no 0x907",
+      calls == [(0x540a0, 0, 0, 0)] and cnt == 0 and not mis)
+
+uc, calls, mis = s_uc({0x540a0: 0, 0x51ff8: 0})
+uc.mem_write(0x200010b8, struct.pack("<I", 100))
+call(uc, 0x5526c, 0x20007000)
+cnt = struct.unpack("<I", uc.mem_read(0x200010b8, 4))[0]
+check("IDLEHOOK (on battery, 100s) -> increments to 101, no 0x907",
+      calls == [(0x540a0, 0, 0, 0)] and cnt == 101 and not mis)
+
+uc, calls, mis = s_uc({0x540a0: 0, 0x51ff8: 0})
+uc.mem_write(0x200010b8, struct.pack("<I", 0x437))  # 1,079 s
+call(uc, 0x5526c, 0x20007000)
+cnt = struct.unpack("<I", uc.mem_read(0x200010b8, 4))[0]
+check("IDLEHOOK (on battery, 1079s) -> increments to 1080 (0x438) and posts 0x907",
+      calls == [(0x540a0, 0, 0, 0), (0x51ff8, 0x907, 0, 0)] and cnt == 0x438 and not mis)
+
 print("\nALL PASS" if not fails else f"\n{fails} FAILED")
 sys.exit(1 if fails else 0)
